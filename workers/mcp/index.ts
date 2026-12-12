@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
 	toolListMailboxes,
+	toolCreateMailbox,
 	toolListEmails,
 	toolGetEmail,
 	toolGetThread,
@@ -61,14 +62,14 @@ function mcpResult(result: Record<string, unknown>) {
  * `/mcp` endpoint and can list mailboxes, read/search emails,
  * draft replies, send messages, and manage folders.
  */
-export class EmailMCP extends McpAgent<Env> {
+export class EmailMCP extends McpAgent<any> {
 	server = new McpServer({
 		name: "agentic-inbox",
 		version: "1.0.0",
 	});
 
 	async init() {
-		const env = this.env;
+		const env = this.env as Env;
 
 		/**
 		 * Verify a mailbox exists in R2 before operating on it.
@@ -90,6 +91,26 @@ export class EmailMCP extends McpAgent<Env> {
 			async () => {
 				const result = await toolListMailboxes(env);
 				return mcpText(result);
+			},
+		);
+
+		// ── create_mailbox ─────────────────────────────────────────
+		this.server.tool(
+			"create_mailbox",
+			"Create a new mailbox for an address on one of the configured domains. Mail sent to an address with no mailbox is dropped, so create the mailbox before handing the address out. Returns an error if the mailbox already exists.",
+			{
+				email: z
+					.string()
+					.email()
+					.describe("The full address to create, e.g. support@example.com"),
+				name: z
+					.string()
+					.optional()
+					.describe("Optional display name, used as the default 'from' name"),
+			},
+			async ({ email, name }) => {
+				const result = await toolCreateMailbox(env, { email, name });
+				return mcpResult(result);
 			},
 		);
 
@@ -165,19 +186,32 @@ export class EmailMCP extends McpAgent<Env> {
 		// ── search_emails ──────────────────────────────────────────
 		this.server.tool(
 			"search_emails",
-			"Search for emails matching a query across subject and body fields.",
+			"Search emails, optionally restricted to unread mail. `query` matches text across subject, body, sender, recipient, cc and bcc; pass an empty query to match all mail and filter by read state instead.",
 			{
 				mailboxId: z.string().describe("The mailbox email address"),
-				query: z.string().describe("Search query to match against subject and body"),
+				query: z
+					.string()
+					.default("")
+					.describe(
+						"Free-text query across subject, body, sender, recipient, cc and bcc. Empty string matches everything.",
+					),
 				folder: z
 					.string()
 					.optional()
-					.describe("Optional folder to restrict search to"),
+					.describe(FOLDER_TOOL_DESCRIPTION),
+				is_read: z
+					.boolean()
+					.optional()
+					.describe("false returns only unread mail, true returns only read mail"),
 			},
-			async ({ mailboxId, query, folder }) => {
+			async ({ mailboxId, query, folder, is_read }) => {
 				const denied = await verifyMailbox(mailboxId);
 				if (denied) return denied;
-				const result = await toolSearchEmails(env, mailboxId, { query, folder });
+				const result = await toolSearchEmails(env, mailboxId, {
+					query,
+					folder,
+					is_read,
+				});
 				return mcpText(result);
 			},
 		);
@@ -320,15 +354,20 @@ export class EmailMCP extends McpAgent<Env> {
 					.string()
 					.describe("The ID of the email being replied to"),
 				to: z.string().email().describe("Recipient email address"),
+				cc: z
+					.array(z.string().email())
+					.optional()
+					.describe("Optional CC recipients"),
 				subject: z.string().describe("Subject line"),
 				bodyHtml: z.string().describe("The HTML body of the reply"),
 			},
-			async ({ mailboxId, originalEmailId, to, subject, bodyHtml }) => {
+			async ({ mailboxId, originalEmailId, to, cc, subject, bodyHtml }) => {
 				const denied = await verifyMailbox(mailboxId);
 				if (denied) return denied;
 				const result = await toolSendReply(env, mailboxId, {
 					originalEmailId,
 					to,
+					cc,
 					subject,
 					bodyHtml,
 				});
@@ -359,14 +398,19 @@ export class EmailMCP extends McpAgent<Env> {
 			{
 				mailboxId: z.string().describe("The mailbox email address to send from"),
 				to: z.string().email().describe("Recipient email address"),
+				cc: z
+					.array(z.string().email())
+					.optional()
+					.describe("Optional CC recipients"),
 				subject: z.string().describe("Subject line"),
 				bodyHtml: z.string().describe("The HTML body of the email"),
 			},
-			async ({ mailboxId, to, subject, bodyHtml }) => {
+			async ({ mailboxId, to, cc, subject, bodyHtml }) => {
 				const denied = await verifyMailbox(mailboxId);
 				if (denied) return denied;
 				const result = await toolSendEmail(env, mailboxId, {
 					to,
+					cc,
 					subject,
 					bodyHtml,
 				});

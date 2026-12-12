@@ -13,8 +13,16 @@
 		// Production deploys must also define POLICY_AUD and TEAM_DOMAIN.
 		// TEAM_DOMAIN may be the base Access URL or the full /cdn-cgi/access/certs URL.
 		// The worker now fails closed outside local development if Access is not configured.
+		// DOMAINS accepts a comma-separated list; each domain requires Email Routing.
 		"DOMAINS": "gaius.com.ar",
-		"EMAIL_ADDRESSES": []
+		"EMAIL_ADDRESSES": [],
+		// Feature flags: set to false to disable either feature (both default to true if bindings exist)
+		"ENABLE_AI_AGENT": true,
+		"ENABLE_MCP": true,
+		"EMAIL_AGENT_MODEL": "@cf/moonshotai/kimi-k2.5",
+		"AUTO_DRAFT_MODEL": "@cf/moonshotai/kimi-k2.5",
+		"PROMPT_INJECTION_MODEL": "@cf/zai-org/glm-4.7-flash",
+		"DRAFT_VERIFIER_MODEL": "@cf/meta/llama-4-scout-17b-16e-instruct"
 	},
 	"send_email": [
 		{

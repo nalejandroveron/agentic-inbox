@@ -1,3 +1,4 @@
+// Modified from Cloudflare Agentic Inbox by the liudongbao fork.
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
@@ -59,7 +60,8 @@ export async function sendEmail(
 
 	if (params.attachments && params.attachments.length > 0) {
 		message.attachments = params.attachments.map((att) => ({
-			content: att.content,
+			// Match the decoded Sent copy and avoid treating base64 as literal file text.
+			content: Uint8Array.from(atob(att.content), (c) => c.charCodeAt(0)),
 			filename: att.filename,
 			type: att.type,
 			disposition: att.disposition,
@@ -69,4 +71,30 @@ export async function sendEmail(
 
 	const result = await binding.send(message as any);
 	return { messageId: result.messageId };
+}
+
+export async function sendFromInbox(binding: SendEmail, params: SendEmailParams) {
+	try {
+		return await sendEmail(binding, params);
+	} catch (error) {
+		const code = (error as { code?: unknown } | null)?.code;
+		if (typeof code === "string" && /^E_[A-Z0-9_]+$/.test(code) && code !== "E_INTERNAL_SERVER_ERROR") {
+			return { error: `Cloudflare Email Sending rejected this message (${code}).` };
+		}
+		return { error: "Cloudflare Email Sending could not confirm the result. Check Email Sending Activity before retrying." };
+	}
+}
+
+/** Preserve provider acceptance even if a subsequent local mailbox write fails. */
+export async function recordSubmittedEmail(record: () => Promise<void>) {
+	try {
+		await record();
+		return { recorded: true };
+	} catch (error) {
+		console.error("Submitted email could not be recorded:", error);
+		return {
+			recorded: false,
+			warning: "Message submitted, but the local mailbox update failed. Check Email Service Activity before sending again.",
+		};
+	}
 }

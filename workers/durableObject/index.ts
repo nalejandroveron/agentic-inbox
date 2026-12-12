@@ -1,3 +1,4 @@
+// Modified from Cloudflare Agentic Inbox by the liudongbao fork.
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
@@ -560,6 +561,35 @@ export class MailboxDO extends DurableObject<Env> {
 		return emailAttachments;
 	}
 
+	/**
+	 * Every attachment row in this mailbox. Attachment blobs are keyed
+	 * `attachments/{email_id}/{id}/{filename}` — by email, not by mailbox — so
+	 * they cannot be enumerated from R2 alone. Callers read this before destroy().
+	 */
+	async listAllAttachments() {
+		return this.db
+			.select({
+				email_id: schema.attachments.email_id,
+				id: schema.attachments.id,
+				filename: schema.attachments.filename,
+			})
+			.from(schema.attachments)
+			.all();
+	}
+
+	/**
+	 * Wipe this mailbox's private SQLite database (SQL tables and key-value
+	 * alike). The constructor re-applies migrations, so a mailbox recreated under
+	 * the same name comes back empty instead of resurrecting the old one's mail.
+	 */
+	async destroy() {
+		await this.ctx.storage.deleteAll();
+		// deleteAll() drops the schema and the migrations bookkeeping with it, but
+		// this object stays alive with its constructor already run — so re-apply
+		// migrations here, or the next request finds tables that no longer exist.
+		applyMigrations(this.ctx.storage.sql, mailboxMigrations, this.ctx.storage);
+	}
+
 	async getAttachment(id: string) {
 		return (
 			this.db
@@ -739,6 +769,20 @@ export class MailboxDO extends DurableObject<Env> {
 
 	// ── Threading helpers (raw SQL) ────────────────────────────────
 
+	async findThreadByMessageIds(messageIds: string[]): Promise<string | null> {
+		const ids = messageIds.filter((id) => id && id.length <= 998).slice(0, 50);
+		if (ids.length === 0) return null;
+
+		const placeholders = ids.map((_, i) => `?${i + 1}`).join(", ");
+		const rows = [...this.ctx.storage.sql.exec<{ thread_id: string }>(
+			`SELECT thread_id FROM emails
+			 WHERE message_id IN (${placeholders}) AND thread_id IS NOT NULL
+			 ORDER BY date ASC LIMIT 1`,
+			...ids,
+		)];
+		return rows[0]?.thread_id ?? null;
+	}
+
 	async findThreadBySubject(subject: string, senderAddress?: string): Promise<string | null> {
 		const normalized = subject
 			.replace(/^(?:(?:re|fwd?|fw|aw|wg|r[eé]f|sv)\s*:\s*)+/i, "")
@@ -791,22 +835,31 @@ export class MailboxDO extends DurableObject<Env> {
 	 * Returns null if under limit, or an error message string if exceeded.
 	 */
 	async checkSendRateLimit(): Promise<string | null> {
+		// Dates are stored with toISOString() ("2026-08-08T20:41:19.952Z") while
+		// datetime('now') returns "2026-08-08 21:14:29" — a space instead of "T".
+		// SQLite compares these as TEXT and 'T'(84) > ' '(32), so every row from
+		// today always counted as "within the last hour": the hourly cap silently
+		// behaved as a daily one. Compare ISO against ISO, computed in JS.
+		const sinceHour = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 		const hourRow = [...this.ctx.storage.sql.exec(
 			`SELECT COUNT(*) as cnt FROM emails
 			 WHERE folder_id = ?1
-			   AND date >= datetime('now', '-1 hour')`,
+			   AND date >= ?2`,
 			Folders.SENT,
+			sinceHour,
 		)][0] as { cnt: number } | undefined;
 
 		if ((hourRow?.cnt ?? 0) >= 20) {
 			return "Rate limit exceeded: max 20 emails per hour per mailbox";
 		}
 
+		const sinceDay = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 		const dayRow = [...this.ctx.storage.sql.exec(
 			`SELECT COUNT(*) as cnt FROM emails
 			 WHERE folder_id = ?1
-			   AND date >= datetime('now', '-1 day')`,
+			   AND date >= ?2`,
 			Folders.SENT,
+			sinceDay,
 		)][0] as { cnt: number } | undefined;
 
 		if ((dayRow?.cnt ?? 0) >= 100) {
@@ -843,30 +896,32 @@ export class MailboxDO extends DurableObject<Env> {
 
 		// Sent emails are always read — the sender obviously knows what they wrote.
 		// This prevents sent replies from inflating thread_unread_count.
-		this.db
-			.insert(schema.emails)
-			.values({
-				id: email.id,
-				folder_id: folderId,
-				subject: email.subject,
-				sender: email.sender,
-				recipient: email.recipient,
-				cc: email.cc ?? null,
-				bcc: email.bcc ?? null,
-				date: email.date,
-				read: isSent ? 1 : (email.read ? 1 : 0),
-				starred: email.starred ? 1 : 0,
-				body: email.body,
-				in_reply_to: email.in_reply_to ?? null,
-				email_references: email.email_references ?? null,
-				thread_id: email.thread_id ?? null,
-				message_id: email.message_id ?? null,
-				raw_headers: email.raw_headers ?? null,
-			})
-			.run();
+		this.ctx.storage.transactionSync(() => {
+			this.db
+				.insert(schema.emails)
+				.values({
+					id: email.id,
+					folder_id: folderId,
+					subject: email.subject,
+					sender: email.sender,
+					recipient: email.recipient,
+					cc: email.cc ?? null,
+					bcc: email.bcc ?? null,
+					date: email.date,
+					read: isSent ? 1 : (email.read ? 1 : 0),
+					starred: email.starred ? 1 : 0,
+					body: email.body,
+					in_reply_to: email.in_reply_to ?? null,
+					email_references: email.email_references ?? null,
+					thread_id: email.thread_id ?? null,
+					message_id: email.message_id ?? null,
+					raw_headers: email.raw_headers ?? null,
+				})
+				.run();
 
-		if (attachments.length > 0) {
-			this.db.insert(schema.attachments).values(attachments).run();
-		}
+			if (attachments.length > 0) {
+				this.db.insert(schema.attachments).values(attachments).run();
+			}
+		});
 	}
 }

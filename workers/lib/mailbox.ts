@@ -39,3 +39,17 @@ export const requireMailbox = createMiddleware<MailboxContext>(async (c, next) =
 	
 	await next();
 });
+
+/** Shared creation policy for the HTTP API and MCP tools. */
+export function mailboxCreationError(env: Env, email: string): { error: string; status: 400 | 403 } | null {
+	const allowed = ((env.EMAIL_ADDRESSES ?? []) as string[]).map(address => address.toLowerCase());
+	const explicit = allowed.includes(email.toLowerCase());
+	if (allowed.length && !explicit) {
+		return { error: "Mailbox creation is restricted to configured EMAIL_ADDRESSES", status: 403 };
+	}
+	const domains = (env.DOMAINS || "").split(",").map(domain => domain.trim().toLowerCase()).filter(Boolean);
+	if (!explicit && domains.length && !domains.includes(email.split("@")[1]?.toLowerCase())) {
+		return { error: "Mailbox domain must be one of the configured DOMAINS", status: 400 };
+	}
+	return null;
+}

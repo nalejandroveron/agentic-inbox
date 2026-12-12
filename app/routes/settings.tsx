@@ -4,9 +4,11 @@
 
 import { Badge, Button, Input, Loader, useKumoToastManager } from "@cloudflare/kumo";
 import { RobotIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react";
+import DOMPurify from "dompurify";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 import { useMailbox, useUpdateMailbox } from "~/queries/mailboxes";
+import { useConfig } from "~/queries/config";
 
 // Placeholder shown in the textarea when no custom prompt is set.
 // The authoritative default prompt lives in workers/agent/index.ts (DEFAULT_SYSTEM_PROMPT).
@@ -16,16 +18,22 @@ export default function SettingsRoute() {
 	const { mailboxId } = useParams<{ mailboxId: string }>();
 	const toastManager = useKumoToastManager();
 	const { data: mailbox } = useMailbox(mailboxId);
+	const { data: config } = useConfig();
+	const aiAgentEnabled = config?.features ? config.features.aiAgent : true;
 	const updateMailboxMutation = useUpdateMailbox();
 
 	const [displayName, setDisplayName] = useState("");
 	const [agentPrompt, setAgentPrompt] = useState("");
+	const [signatureEnabled, setSignatureEnabled] = useState(false);
+	const [signatureHtml, setSignatureHtml] = useState("");
 	const [isSaving, setIsSaving] = useState(false);
 
 	useEffect(() => {
 		if (mailbox) {
 			setDisplayName(mailbox.settings?.fromName || mailbox.name || "");
 			setAgentPrompt(mailbox.settings?.agentSystemPrompt || "");
+			setSignatureEnabled(mailbox.settings?.signature?.enabled || false);
+			setSignatureHtml(mailbox.settings?.signature?.html || "");
 		}
 	}, [mailbox]);
 
@@ -36,6 +44,12 @@ export default function SettingsRoute() {
 			...mailbox.settings,
 			fromName: displayName,
 			agentSystemPrompt: agentPrompt.trim() || undefined,
+			signature: {
+				...mailbox.settings?.signature,
+				enabled: signatureEnabled,
+				text: mailbox.settings?.signature?.text || "",
+				html: signatureHtml.trim() || undefined,
+			},
 		};
 		try {
 			await updateMailboxMutation.mutateAsync({ mailboxId, settings });
@@ -63,6 +77,7 @@ export default function SettingsRoute() {
 	}
 
 	const isCustomPrompt = agentPrompt.trim().length > 0;
+	const signaturePreviewHtml = DOMPurify.sanitize(signatureHtml);
 
 	return (
 		<div className="max-w-2xl px-4 py-4 md:px-8 md:py-6 h-full overflow-y-auto">
@@ -84,6 +99,47 @@ export default function SettingsRoute() {
 					</div>
 				</div>
 
+				{/* Signature */}
+				<div className="rounded-lg border border-kumo-line bg-kumo-base p-5">
+					<div className="text-sm font-medium text-kumo-default mb-4">
+						Signature
+					</div>
+					<div className="space-y-4">
+						<label className="flex items-center gap-2 text-sm text-kumo-default">
+							<input
+								type="checkbox"
+								checked={signatureEnabled}
+								onChange={(e) => setSignatureEnabled(e.target.checked)}
+								className="h-4 w-4 rounded border-kumo-line text-kumo-brand focus:ring-kumo-ring"
+							/>
+							<span>Use signature</span>
+						</label>
+						<div>
+							<label className="mb-2 block text-xs font-medium text-kumo-subtle">
+								HTML
+							</label>
+							<textarea
+								value={signatureHtml}
+								onChange={(e) => setSignatureHtml(e.target.value)}
+								placeholder="<p>Best Regards,<br><strong>Your Name</strong></p>"
+								rows={7}
+								className="w-full resize-y rounded-lg border border-kumo-line bg-kumo-recessed px-3 py-2 text-xs text-kumo-default placeholder:text-kumo-subtle focus:outline-none focus:ring-1 focus:ring-kumo-ring font-mono leading-relaxed"
+							/>
+						</div>
+						{signatureHtml.trim() ? (
+							<div>
+								<div className="mb-2 text-xs font-medium text-kumo-subtle">
+									Preview
+								</div>
+								<div
+									className="rounded-lg border border-kumo-line bg-kumo-recessed p-3 text-sm text-kumo-default"
+									dangerouslySetInnerHTML={{ __html: signaturePreviewHtml }}
+								/>
+							</div>
+						) : null}
+					</div>
+				</div>
+
 				{/* Agent System Prompt */}
 				<div className="rounded-lg border border-kumo-line bg-kumo-base p-5">
 					<div className="flex items-center justify-between mb-4">
@@ -92,7 +148,9 @@ export default function SettingsRoute() {
 							<span className="text-sm font-medium text-kumo-default">
 								AI Agent Prompt
 							</span>
-							{isCustomPrompt ? (
+							{!aiAgentEnabled ? (
+								<Badge variant="secondary">Disabled</Badge>
+							) : isCustomPrompt ? (
 								<Badge variant="primary">Custom</Badge>
 							) : (
 								<Badge variant="secondary">Default</Badge>
@@ -110,8 +168,9 @@ export default function SettingsRoute() {
 						)}
 					</div>
 					<p className="text-xs text-kumo-subtle mb-3">
-						Customize how the AI agent behaves for this mailbox.
-						Leave empty to use the built-in default prompt.
+						{!aiAgentEnabled
+							? "The AI Agent is currently disabled in your Worker configuration. You can configure custom prompt instructions here; they will take effect if the agent is enabled."
+							: "Customize how the AI agent behaves for this mailbox. Leave empty to use the built-in default prompt."}
 					</p>
 					<textarea
 						value={agentPrompt}

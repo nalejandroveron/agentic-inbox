@@ -8,7 +8,8 @@ import { jwtVerify, createRemoteJWKSet } from "jose";
 import { createRequestHandler } from "react-router";
 import { app as apiApp, receiveEmail } from "./index";
 import { EmailMCP } from "./mcp";
-import type { Env } from "./types";
+import { isAgentEnabled, isMcpEnabled } from "./lib/features";
+import type { Env, IncomingEmailEvent } from "./types";
 
 export { MailboxDO } from "./durableObject";
 export { EmailAgent } from "./agent";
@@ -64,14 +65,26 @@ app.use("*", async (c, next) => {
 		return c.text("Missing required CF Access JWT", 403);
 	}
 
+	let expectedIssuer = "(invalid TEAM_DOMAIN)";
 	try {
 		const { issuer, certsUrl } = getAccessUrls(TEAM_DOMAIN);
+		expectedIssuer = issuer;
 		const JWKS = createRemoteJWKSet(certsUrl);
 		await jwtVerify(token, JWKS, {
 			issuer,
 			audience: POLICY_AUD,
 		});
-	} catch {
+	} catch (e) {
+		// Without this log a malformed TEAM_DOMAIN (e.g. missing "https://") makes
+		// new URL() throw and surfaces as "expired token", sending you debugging the
+		// wrong thing for hours. Log WHAT failed and what it validated against.
+		// The token itself is never logged.
+		console.error(
+			"Access JWT rejected:", (e as Error).message,
+			"| expected issuer:", expectedIssuer,
+			"| expected aud:", POLICY_AUD ? `${POLICY_AUD.slice(0, 12)}…` : "(empty)",
+			"| TEAM_DOMAIN:", TEAM_DOMAIN || "(empty)",
+		);
 		return c.text("Invalid or expired Access token", 403);
 	}
 
@@ -84,9 +97,15 @@ app.use("*", async (c, next) => {
 // Must be before API routes and React Router catch-all
 const mcpHandler = EmailMCP.serve("/mcp", { binding: "EMAIL_MCP" });
 app.all("/mcp", async (c) => {
+	if (!isMcpEnabled(c.env)) {
+		return c.text("MCP server is disabled or not configured", 404);
+	}
 	return mcpHandler.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext);
 });
 app.all("/mcp/*", async (c) => {
+	if (!isMcpEnabled(c.env)) {
+		return c.text("MCP server is disabled or not configured", 404);
+	}
 	return mcpHandler.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext);
 });
 
@@ -95,6 +114,9 @@ app.route("/", apiApp);
 
 // Agent WebSocket routing - must be before React Router catch-all
 app.all("/agents/*", async (c) => {
+	if (!isAgentEnabled(c.env)) {
+		return c.text("AI Agent is disabled or not configured", 404);
+	}
 	const response = await routeAgentRequest(c.req.raw, c.env);
 	if (response) return response;
 	return c.text("Agent not found", 404);
@@ -111,7 +133,7 @@ app.all("*", (c) => {
 export default {
 	fetch: app.fetch,
 	async email(
-		event: { raw: ReadableStream; rawSize: number },
+		event: IncomingEmailEvent,
 		env: Env,
 		ctx: ExecutionContext,
 	) {

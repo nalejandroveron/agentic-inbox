@@ -1,3 +1,4 @@
+// Modified from Cloudflare Agentic Inbox by the liudongbao fork.
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
@@ -127,9 +128,14 @@ export default function EmailPanel({ emailId }: { emailId: string }) {
 				html: target.body || "",
 				text: target.body ? target.body.replace(/<[^>]*>/g, "").trim() : "",
 			};
-			if (originalEmail) await replyMut.mutateAsync({ mailboxId, emailId: originalEmail.id, email: emailData }); else await sendEmailMut.mutateAsync({ mailboxId, email: emailData });
-			await deleteEmailMut.mutateAsync({ mailboxId, id: target.id });
-			toastManager.add({ title: "Email sent!" });
+			const result = originalEmail ? await replyMut.mutateAsync({ mailboxId, emailId: originalEmail.id, email: emailData }) : await sendEmailMut.mutateAsync({ mailboxId, email: emailData });
+			let warning = result.warning;
+			try {
+				await deleteEmailMut.mutateAsync({ mailboxId, id: target.id });
+			} catch {
+				warning = [warning, "The submitted draft could not be removed. Do not send it again; check Email Service Activity."].filter(Boolean).join(" ");
+			}
+			toastManager.add({ title: "Submitted for delivery", description: warning || "Check Email Service Activity for the delivery result." });
 			if (isDraftFolder) closePanel();
 		} catch (err) {
 			const message = (err instanceof Error ? err.message : null) || "Failed to send email.";

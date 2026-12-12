@@ -19,7 +19,7 @@ https://github.com/cloudflare/agentic-inbox/issues/4#issuecomment-4269118513
 
 ### To set up
 
-1. Deploy to Cloudflare. The deploy flow will automatically provision R2, Durable Objects, and Workers AI. You'll be prompted for **DOMAINS**, which is the domain (yourdomain.com) you want to receive emails for (email@yourdomain.com).
+1. Deploy to Cloudflare. The deploy flow will automatically provision R2, Durable Objects, and Workers AI. You'll be prompted for **DOMAINS**, which is the domain (yourdomain.com) you want to receive emails for (email@yourdomain.com). To serve more than one domain from a single instance, pass a comma-separated list (e.g. `yourdomain.com,anotherdomain.com`) — see [Using multiple domains](#using-multiple-domains).
 
      [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/cloudflare/agentic-inbox)
 
@@ -59,13 +59,50 @@ npm run dev
 
 ### Configuration
 
-1. Set your domain in `wrangler.jsonc`
+1. Set your domain (or domains) in `wrangler.jsonc` via the `DOMAINS` var
 2. Create an R2 bucket named `agentic-inbox`: `wrangler r2 bucket create agentic-inbox`
+
+For production-specific values, keep a local `wrangler.production.jsonc` file. This file is ignored by git so real domains, mailbox addresses, Access values, and other deployment-specific settings are not committed. Use `wrangler.jsonc` as the shared example, copy it locally to `wrangler.production.jsonc`, then set production-only values such as `DOMAINS`, `EMAIL_ADDRESSES`, `POLICY_AUD`, and `TEAM_DOMAIN`.
+
+#### Feature Flags (Optional)
+
+Both the AI Agent and the Model Context Protocol (MCP) server are optional and can be toggled with environment variables (in `wrangler.jsonc`, `.dev.vars`, or Cloudflare Worker dashboard environment variables):
+
+- `ENABLE_AI_AGENT=false`: Disables the built-in AI chat agent, auto-draft generation on inbound emails, and `/agents/*` WebSocket endpoints.
+- `ENABLE_MCP=false`: Disables the `/mcp` Model Context Protocol endpoint.
+
+When both features are disabled, the sidebar panel and header toggle are hidden in the web interface. If only one feature is enabled, the sidebar renders directly for that feature without unnecessary tab switches.
+
+### Using multiple domains
+
+A single instance can serve multiple domains. Set `DOMAINS` to a comma-separated list:
+
+```jsonc
+"DOMAINS": "example.com,another.com"
+```
+
+Then, for **each** domain:
+
+- Add a catch-all [Email Routing](https://developers.cloudflare.com/email-routing/) rule that forwards to this Worker (for receiving)
+- Verify the domain for [Email Service](https://developers.cloudflare.com/email-service/) (for sending)
+
+Notes:
+
+- The **New Mailbox** dialog shows a domain picker automatically once more than one domain is configured; mailbox creation is restricted to the configured domains.
+- If you set `EMAIL_ADDRESSES` to restrict mailbox creation, it may list addresses across any of the configured domains (e.g. `["hello@example.com", "hi@another.com"]`).
+- Incoming mail is filed by the **envelope recipient** -- the address Email Routing delivered to -- not by the `To:` header. This is what keeps domains apart when a message is addressed to several people at once, arrives via Bcc, or carries a forged `To:`.
+- Adding a domain to `DOMAINS` does not by itself divert any mail. A domain only starts delivering here once you add its Email Routing catch-all rule, so you can configure a domain ahead of cutting its MX over.
 
 ### Deploy
 
 ```bash
 npm run deploy
+```
+
+To deploy with the local production config:
+
+```bash
+npm run deploy:production
 ```
 
 ## Prerequisites

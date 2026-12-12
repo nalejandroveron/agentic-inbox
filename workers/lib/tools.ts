@@ -27,6 +27,9 @@ import {
 	buildThreadingHeaders,
 } from "./email-helpers";
 import { verifyDraft } from "./ai";
+import { getAIModel } from "./ai-config";
+import { mailboxCreationError } from "./mailbox";
+import { logSendRateLimitHit } from "./rate-limit";
 import { sendEmail } from "../email-sender";
 import { Folders } from "../../shared/folders";
 import type { Env } from "../types";
@@ -36,12 +39,24 @@ type MailboxSearchStub = {
 	searchEmails: (options: {
 		query: string;
 		folder?: string;
+		is_read?: boolean;
 	}) => Promise<unknown>;
 };
 
 type RateLimitStub = {
 	checkSendRateLimit: () => Promise<string | null>;
 };
+
+async function getMailboxSender(env: Env, mailboxId: string) {
+	const obj = await env.BUCKET.get(`mailboxes/${mailboxId}.json`);
+	if (!obj) return mailboxId;
+
+	const settings = await obj.json<{ fromName?: unknown }>();
+	const fromName = typeof settings.fromName === "string" ? settings.fromName.trim() : "";
+	return fromName && fromName !== mailboxId
+		? { email: mailboxId, name: fromName }
+		: mailboxId;
+}
 
 // ── list_mailboxes ─────────────────────────────────────────────────
 
@@ -95,13 +110,61 @@ export async function toolGetThread(
 export async function toolSearchEmails(
 	env: Env,
 	mailboxId: string,
-	params: { query: string; folder?: string },
+	params: { query: string; folder?: string; is_read?: boolean },
 ) {
 	const stub = getMailboxStub(env, mailboxId);
+	// An empty query matches everything, so callers can use the read filter on
+	// its own (e.g. { is_read: false, folder: "inbox" }) to list unread mail.
 	return (stub as unknown as MailboxSearchStub).searchEmails({
-		query: params.query,
+		query: params.query ?? "",
 		folder: params.folder,
+		is_read: params.is_read,
 	});
+}
+
+// ── create_mailbox ─────────────────────────────────────────────────
+
+/**
+ * Create a mailbox from the MCP/agent layer.
+ *
+ * Mirrors `POST /api/v1/mailboxes` so a client can provision an address on
+ * demand instead of requiring someone to click through the UI first. This
+ * matters because the inbound handler drops mail for any address that has no
+ * mailbox marker in R2, so a mailbox must exist before an address can receive
+ * anything.
+ */
+export async function toolCreateMailbox(
+	env: Env,
+	params: { email: string; name?: string; settings?: Record<string, unknown> },
+) {
+	const email = params.email.trim().toLowerCase();
+	if (!email) return { error: "An email address is required" };
+
+	const creationError = mailboxCreationError(env, email);
+	if (creationError) return { error: creationError.error };
+
+	const key = `mailboxes/${email}.json`;
+	if (await env.BUCKET.head(key)) {
+		return { error: `Mailbox "${email}" already exists` };
+	}
+
+	const name = params.name?.trim() || email;
+	const defaultSettings = {
+		fromName: name,
+		forwarding: { enabled: false, email: "" },
+		signature: { enabled: false, text: "" },
+		autoReply: { enabled: false, subject: "", message: "" },
+	};
+	const settings = { ...defaultSettings, ...(params.settings ?? {}) };
+
+	await env.BUCKET.put(key, JSON.stringify(settings));
+
+	// Materialise the Durable Object's default folders so the mailbox is usable
+	// immediately.
+	const stub = getMailboxStub(env, email);
+	await (stub as unknown as { getFolders: () => Promise<unknown> }).getFolders();
+
+	return { id: email, email, name, settings, created: true };
 }
 
 // ── draft_reply ────────────────────────────────────────────────────
@@ -136,7 +199,7 @@ export async function toolDraftReply(
 	// Verify/sanitize if requested
 	let processedBody = params.body.trim();
 	if (params.runVerifyDraft) {
-		const sanitized = await verifyDraft(env.AI, processedBody);
+		const sanitized = await verifyDraft(env.AI, processedBody, { model: getAIModel("draftVerifier", env) });
 		if (!sanitized) {
 			return { error: "Draft verification failed — body could not be verified. Please try again." };
 		}
@@ -217,7 +280,7 @@ export async function toolDraftEmail(
 
 	let processedBody = params.body.trim();
 	if (params.runVerifyDraft) {
-		const sanitized = await verifyDraft(env.AI, processedBody);
+		const sanitized = await verifyDraft(env.AI, processedBody, { model: getAIModel("draftVerifier", env) });
 		if (!sanitized) {
 			return { error: "Draft verification failed — body could not be verified. Please try again." };
 		}
@@ -294,7 +357,7 @@ export async function toolUpdateDraft(
 	// Verify the body BEFORE deleting the old draft to prevent data loss
 	const newDraftId = crypto.randomUUID();
 	const rawBody = params.bodyHtml ?? oldDraft.body ?? "";
-	const verifiedBody = await verifyDraft(env.AI, rawBody);
+	const verifiedBody = await verifyDraft(env.AI, rawBody, { model: getAIModel("draftVerifier", env) });
 
 	if (!verifiedBody) {
 		return { error: "Draft verification failed — keeping existing draft unchanged. Please try again." };
@@ -396,6 +459,7 @@ export async function toolSendReply(
 	params: {
 		originalEmailId: string;
 		to: string;
+		cc?: string[];
 		subject: string;
 		bodyHtml: string;
 	},
@@ -408,6 +472,7 @@ export async function toolSendReply(
 	// Check send rate limit
 	const rateLimitError = await (stub as unknown as RateLimitStub).checkSendRateLimit();
 	if (rateLimitError) {
+		logSendRateLimitHit(mailboxId, "tool.sendReply", rateLimitError);
 		return { error: rateLimitError };
 	}
 
@@ -420,9 +485,10 @@ export async function toolSendReply(
 	const fromDomain = mailboxId.split("@")[1];
 	if (!fromDomain) throw new Error("Invalid mailbox email address");
 	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
+	const from = await getMailboxSender(env, mailboxId);
 
 	// Verify and append quoted original message
-	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml);
+	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml, { model: getAIModel("draftVerifier", env) });
 	if (!sanitizedBody) {
 		return { error: "Draft verification failed — refusing to send unverified content. Please try again." };
 	}
@@ -436,7 +502,8 @@ export async function toolSendReply(
 	try {
 		await sendEmail(env.EMAIL, {
 			to: params.to,
-			from: mailboxId,
+			from,
+			...(params.cc?.length ? { cc: params.cc } : {}),
 			subject: params.subject,
 			html: fullBodyHtml,
 			headers: buildThreadingHeaders(originalMsgId, references),
@@ -453,6 +520,7 @@ export async function toolSendReply(
 			subject: params.subject,
 			sender: mailboxId.toLowerCase(),
 			recipient: params.to.toLowerCase(),
+			cc: params.cc?.length ? params.cc.join(", ").toLowerCase() : null,
 			date: new Date().toISOString(),
 			body: fullBodyHtml,
 			in_reply_to: originalMsgId,
@@ -474,6 +542,7 @@ export async function toolSendEmail(
 	mailboxId: string,
 	params: {
 		to: string;
+		cc?: string[];
 		subject: string;
 		bodyHtml: string;
 	},
@@ -486,14 +555,16 @@ export async function toolSendEmail(
 	// Check send rate limit
 	const rateLimitError = await (stub as unknown as RateLimitStub).checkSendRateLimit();
 	if (rateLimitError) {
+		logSendRateLimitHit(mailboxId, "tool.sendEmail", rateLimitError);
 		return { error: rateLimitError };
 	}
 
 	const fromDomain = mailboxId.split("@")[1];
 	if (!fromDomain) throw new Error("Invalid mailbox email address");
 	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
+	const from = await getMailboxSender(env, mailboxId);
 
-	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml);
+	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml, { model: getAIModel("draftVerifier", env) });
 	if (!sanitizedBody) {
 		return { error: "Draft verification failed — refusing to send unverified content. Please try again." };
 	}
@@ -501,7 +572,8 @@ export async function toolSendEmail(
 	try {
 		await sendEmail(env.EMAIL, {
 			to: params.to,
-			from: mailboxId,
+			from,
+			...(params.cc?.length ? { cc: params.cc } : {}),
 			subject: params.subject,
 			html: sanitizedBody,
 		});
@@ -517,6 +589,7 @@ export async function toolSendEmail(
 			subject: params.subject,
 			sender: mailboxId.toLowerCase(),
 			recipient: params.to.toLowerCase(),
+			cc: params.cc?.length ? params.cc.join(", ").toLowerCase() : null,
 			date: new Date().toISOString(),
 			body: sanitizedBody,
 			in_reply_to: null,

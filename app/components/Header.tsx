@@ -8,6 +8,7 @@ import { type KeyboardEvent, useEffect, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { useUIStore } from "~/hooks/useUIStore";
 import { useConfig } from "~/queries/config";
+import ThemeToggle from "~/components/ThemeToggle";
 
 export default function Header() {
 	const [searchQuery, setSearchQuery] = useState("");
@@ -125,6 +126,7 @@ export default function Header() {
 			)}
 
 			<div className="flex items-center gap-1 ml-auto shrink-0">
+				<ThemeToggle />
 				{hasAgentOrMcp && (
 					<Tooltip content={isAgentPanelOpen ? (isMcpOnly ? "Hide MCP panel" : "Hide agent panel") : (isMcpOnly ? "Show MCP panel" : "Show agent panel")} side="bottom" asChild>
 						<Button

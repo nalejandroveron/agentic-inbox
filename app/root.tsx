@@ -23,6 +23,7 @@ import {
 	ScrollRestoration,
 } from "react-router";
 import { ApiError } from "~/services/api";
+import { ThemeProvider, themeScript } from "~/hooks/useTheme";
 import "./index.css";
 
 function makeQueryClient() {
@@ -77,9 +78,10 @@ const KumoLink = forwardRef<
 
 export function Layout({ children }: { children: React.ReactNode }) {
 	return (
-		<html lang="en">
+		<html lang="en" suppressHydrationWarning>
 			<head>
 				<meta charSet="UTF-8" />
+				<script dangerouslySetInnerHTML={{ __html: themeScript }} />
 				<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 				<link
 					rel="icon"
@@ -114,15 +116,17 @@ export default function App() {
 	// browser reuses the same singleton across navigations.
 	const [queryClient] = useState(getQueryClient);
 	return (
-		<QueryClientProvider client={queryClient}>
-			<LinkProvider component={KumoLink}>
-				<TooltipProvider>
-					<Toasty>
-						<Outlet />
-					</Toasty>
-				</TooltipProvider>
-			</LinkProvider>
-		</QueryClientProvider>
+		<ThemeProvider>
+			<QueryClientProvider client={queryClient}>
+				<LinkProvider component={KumoLink}>
+					<TooltipProvider>
+						<Toasty>
+							<Outlet />
+						</Toasty>
+					</TooltipProvider>
+				</LinkProvider>
+			</QueryClientProvider>
+		</ThemeProvider>
 	);
 }
 

@@ -2,6 +2,31 @@
 @import "@cloudflare/kumo/styles/tailwind";
 @import "tailwindcss";
 
+@custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
+
+/* Native controls and Kumo tokens follow the same resolved theme. */
+:root[data-mode="light"] { color-scheme: light; }
+:root[data-mode="dark"] { color-scheme: dark; }
+
+/* Dark surfaces use borders for depth, including portalled Kumo controls. */
+html[data-mode="dark"] *,
+html[data-mode="dark"] *::before,
+html[data-mode="dark"] *::after {
+  box-shadow: none !important;
+}
+
+html[data-mode="dark"] :focus-visible {
+  outline: 2px solid var(--text-color-kumo-link);
+  outline-offset: 2px;
+}
+
+html[data-mode="dark"] .ProseMirror [style*="background"],
+html[data-mode="dark"] .ProseMirror [style*="color"] {
+  background: transparent !important;
+  color: inherit !important;
+  border-color: var(--color-kumo-line) !important;
+}
+
 body {
   margin: 0;
 }

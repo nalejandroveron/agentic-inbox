@@ -4,6 +4,7 @@
 
 import DOMPurify from "dompurify";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTheme } from "~/hooks/useTheme";
 
 interface EmailIframeProps {
 	body: string;
@@ -28,6 +29,7 @@ interface EmailIframeProps {
  *   iframe as a defense-in-depth layer.
  */
 export default function EmailIframe({ body, autoSize }: EmailIframeProps) {
+	const { theme } = useTheme();
 	const iframeRef = useRef<HTMLIFrameElement>(null);
 	const [height, setHeight] = useState(autoSize ? 100 : 0);
 
@@ -67,6 +69,7 @@ export default function EmailIframe({ body, autoSize }: EmailIframeProps) {
 		});
 
 		const padding = autoSize ? "0" : "24px";
+		const dark = theme === "dark";
 
 		// Height-reporting script: sends body.scrollHeight to the parent.
 		// Runs inside the opaque-origin sandbox so it has zero access to
@@ -95,15 +98,15 @@ export default function EmailIframe({ body, autoSize }: EmailIframeProps) {
 <style>
 * { box-sizing: border-box; }
 html {
-	background: #ffffff;
-	color-scheme: light;
+	background: ${dark ? "#1b1b1b" : "#ffffff"};
+	color-scheme: ${theme};
 }
 body {
 	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 	font-size: 14px;
 	line-height: 1.6;
-	color: #1a1a1a;
-	background: #ffffff;
+	color: ${dark ? "#ededed" : "#1a1a1a"};
+	background: ${dark ? "#1b1b1b" : "#ffffff"};
 	padding: ${padding};
 	margin: 0;
 	word-wrap: break-word;
@@ -113,16 +116,16 @@ body {
 [style*="position: fixed"], [style*="position:fixed"], [style*="position: absolute"], [style*="position:absolute"] {
 	position: relative !important;
 }
-a { color: #2563eb; }
+a { color: ${dark ? "#93c5fd" : "#2563eb"}; }
 img { max-width: 100%; height: auto; }
 blockquote {
-	border-left: 3px solid #d1d5db;
+	border-left: 3px solid ${dark ? "#525252" : "#d1d5db"};
 	padding-left: 1em;
 	margin-left: 0;
-	color: #6b7280;
+	color: ${dark ? "#b8b8b8" : "#6b7280"};
 }
 pre {
-	background: #f3f4f6;
+	background: ${dark ? "#262626" : "#f3f4f6"};
 	padding: 12px;
 	border-radius: 6px;
 	overflow-x: auto;
@@ -133,11 +136,24 @@ td, th { padding: 4px 8px; }
 p { margin: 4px 0; }
 h1, h2, h3 { margin: 8px 0 4px; }
 ul, ol { padding-left: 20px; margin: 4px 0; }
+${dark ? `
+/* Sender HTML often sets white backgrounds and black text inline. Adapt the
+   reading surface without filtering or changing attached images. */
+body *:not(img) {
+	background: transparent !important;
+	color: inherit !important;
+	border-color: #525252 !important;
+	box-shadow: none !important;
+}
+a, a * { color: #93c5fd !important; }
+blockquote, blockquote * { color: #b8b8b8 !important; }
+pre { background: #262626 !important; }
+` : ""}
 </style>
 </head>
 <body>${cleanBody}${heightScript}</body>
 </html>`;
-	}, [body, autoSize]);
+	}, [body, autoSize, theme]);
 
 	return (
 		<iframe
